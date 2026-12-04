@@ -1,0 +1,2002 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Archipiélago Navideño de 5 Villas 3D</title>
+  <style>
+    /* ==========================================================================
+       ESTILOS GENERALES Y CANVAS A PANTALLA COMPLETA
+       ========================================================================== */
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 35%, #1d3152 0%, #0d1728 65%, #060a12 100%);
+    }
+
+    #canvas-container {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    /* ==========================================================================
+       LOADER VISUAL EN CSS
+       ========================================================================== */
+    #loader-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 40%, #16243b 0%, #090e18 100%);
+      color: #f0f6fc;
+      transition: opacity 0.8s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.8s;
+    }
+
+    #loader-overlay.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .spinner {
+      width: 48px;
+      height: 48px;
+      border: 3px solid rgba(255, 255, 255, 0.15);
+      border-top-color: #ffd166;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin-bottom: 18px;
+      box-shadow: 0 0 20px rgba(255, 209, 102, 0.3);
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .loader-title {
+      font-size: 1.1rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
+    }
+
+    .loader-sub {
+      font-size: 0.85rem;
+      color: rgba(240, 246, 252, 0.65);
+    }
+  </style>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+
+  <div id="loader-overlay">
+    <div class="spinner"></div>
+    <div class="loader-title">Construyendo Villa Navideña</div>
+    <div class="loader-sub">Alineando banderola detrás de la avioneta y rutas de las villas...</div>
+  </div>
+
+  <div id="canvas-container"></div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { OutlineEffect } from 'three/addons/effects/OutlineEffect.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    /* ==========================================================================
+       1. VARIABLES GLOBALES Y CONFIGURACIÓN
+       ========================================================================== */
+    let scene, camera, renderer, effect, controls;
+    let clock = new THREE.Clock();
+
+    const neonMaterials = [];
+    const mixers = [];
+    const roamingActors = [];
+    const bridgeAnimators = [];
+    const deliveryElves = [];
+
+    let fireParticleSystem = null;
+    let snowParticleSystem = null;
+    let trainAnimator = null;
+    let santaSleighAnimator = null;
+    let bannerPlaneAnimator = null;
+
+    let wakeLockSentinel = null;
+    let keepAliveTimer = 0;
+
+    // 5 Villas temáticas (Villa 0 es el Castillo de Santa Claus)
+    const VILLAS = [
+      { id: 'castle', name: 'Castillo de Santa Claus',   x: 0,     z: 0,     radius: 5.6 },
+      { id: 'ginger', name: 'Villa Galleta de Jengibre', x: 14.2,  z: 4.5,   radius: 5.1 },
+      { id: 'toy',    name: 'Villa Fábrica de Juguetes', x: 8.7,   z: -12.0, radius: 5.1 },
+      { id: 'candy',  name: 'Villa Bastón de Caramelo',  x: -8.7,  z: -12.0, radius: 5.1 },
+      { id: 'aurora', name: 'Villa Nevada Boreal',       x: -14.2, z: 4.5,   radius: 5.1 }
+    ];
+
+    const obstacles = [];
+    const houseDeliveryTargets = [];
+    const castleGiftSpawn = new THREE.Vector3(VILLAS[0].x, 0.55, VILLAS[0].z + 2.35);
+
+    const container = document.getElementById('canvas-container');
+    const loaderOverlay = document.getElementById('loader-overlay');
+
+    /* ==========================================================================
+       2. SHADERS PERSONALIZADOS (NEONES/FOQUITOS Y PARTÍCULAS)
+       ========================================================================== */
+    const neonVertexShader = `
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      void main() {
+        vUv = uv;
+        vNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `;
+
+    const neonFragmentShader = `
+      uniform float time;
+      uniform float delay;
+      uniform float colorSpeed;
+      uniform vec3 baseColor;
+      uniform vec3 finalColor;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+
+      void main() {
+        float phase = time * colorSpeed + delay;
+        float wave = 0.5 + 0.5 * sin(phase);
+        float blink = smoothstep(0.15, 0.85, 0.5 + 0.5 * cos(phase * 1.25));
+        vec3 col = mix(baseColor, finalColor, wave);
+        float intensity = mix(0.3, 1.4, blink);
+        gl_FragColor = vec4(col * intensity, 1.0);
+      }
+    `;
+
+    const particleVertexShader = `
+      attribute float aSize;
+      attribute float aAlpha;
+      attribute vec3 aColor;
+      varying float vAlpha;
+      varying vec3 vColor;
+
+      void main() {
+        vAlpha = aAlpha;
+        vColor = aColor;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * (300.0 / -mvPosition.z);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `;
+
+    const particleFragmentShader = `
+      uniform sampler2D uTexture;
+      varying float vAlpha;
+      varying vec3 vColor;
+
+      void main() {
+        vec4 texColor = texture2D(uTexture, gl_PointCoord);
+        if (texColor.a < 0.05) discard;
+        gl_FragColor = vec4(vColor * texColor.rgb, texColor.a * vAlpha);
+      }
+    `;
+
+    /* ==========================================================================
+       3. GENERADORES DE TEXTURAS PROCEDURALES (FUEGO, NIEVE Y BANDEROLA AÉREA)
+       ========================================================================== */
+    function createSoftCircleTexture(innerColor, outerColor) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+
+      const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, innerColor);
+      grad.addColorStop(0.5, outerColor);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.needsUpdate = true;
+      return texture;
+    }
+
+    function createBannerTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 2400;
+      canvas.height = 360;
+      const ctx = canvas.getContext('2d');
+
+      const bg = ctx.createLinearGradient(0, 0, canvas.width, 0);
+      bg.addColorStop(0, '#9e1b1b');
+      bg.addColorStop(0.5, '#c92a2a');
+      bg.addColorStop(1, '#9e1b1b');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.strokeStyle = '#f5b727';
+      ctx.lineWidth = 14;
+      ctx.strokeRect(12, 12, canvas.width - 24, canvas.height - 24);
+
+      ctx.fillStyle = '#236b43';
+      ctx.beginPath();
+      ctx.arc(90, 180, 28, 0, Math.PI * 2);
+      ctx.arc(canvas.width - 90, 180, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#fff8e7';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 64px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText('Feliz Navidad y Prospero 2027 les desea', canvas.width / 2, 120);
+
+      ctx.fillStyle = '#ffd166';
+      ctx.font = '900 88px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      ctx.fillText('CONTROL INTERNO', canvas.width / 2, 240);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    /* ==========================================================================
+       4. INICIALIZACIÓN DE ESCENA, CÁMARA, LUCES Y CONTROLES
+       ========================================================================== */
+    function initScene() {
+      scene = new THREE.Scene();
+      scene.fog = new THREE.FogExp2(0x111d30, 0.011);
+
+      camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 260);
+      camera.position.set(0, 22, 35);
+
+      renderer = new THREE.WebGLRenderer({
+        alpha: true,
+        antialias: true,
+        powerPreference: 'high-performance'
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.15;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
+
+      effect = new OutlineEffect(renderer, {
+        defaultThickness: 0.0028,
+        defaultColor: [0.08, 0.06, 0.05],
+        defaultAlpha: 0.8,
+        defaultKeepAlive: true
+      });
+
+      controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.06;
+      controls.minDistance = 6.0;
+      controls.maxDistance = 65;
+      controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      controls.target.set(0, 1.2, -2.2);
+      controls.touches = {
+        ONE: THREE.TOUCH.ROTATE,
+        TWO: THREE.TOUCH.DOLLY_PAN
+      };
+
+      setupLights();
+    }
+
+    function setupLights() {
+      const hemiLight = new THREE.HemisphereLight(0xfff1d6, 0x2b3a55, 0.92);
+      hemiLight.position.set(0, 30, 0);
+      scene.add(hemiLight);
+
+      const dirLight = new THREE.DirectionalLight(0xfff4dc, 1.35);
+      dirLight.position.set(18, 28, 16);
+      dirLight.castShadow = true;
+      dirLight.shadow.mapSize.width = 1024;
+      dirLight.shadow.mapSize.height = 1024;
+      dirLight.shadow.camera.near = 2;
+      dirLight.shadow.camera.far = 85;
+      const d = 24;
+      dirLight.shadow.camera.left = -d;
+      dirLight.shadow.camera.right = d;
+      dirLight.shadow.camera.top = d;
+      dirLight.shadow.camera.bottom = -d;
+      dirLight.shadow.bias = -0.0005;
+      scene.add(dirLight);
+
+      const centerGlow = new THREE.PointLight(0xffb703, 3.2, 18, 1.6);
+      centerGlow.position.set(0, 2.8, 0);
+      scene.add(centerGlow);
+    }
+
+    /* ==========================================================================
+       5. PALETA NAVIDEÑA (ROJOS, VERDES, DORADOS, BLANCOS Y CÁLIDOS)
+       ========================================================================== */
+    function createMaterials() {
+      return {
+        snow: new THREE.MeshToonMaterial({ color: 0xf8fafc }),
+        warmCream: new THREE.MeshToonMaterial({ color: 0xfaf0dc }),
+        stoneBase: new THREE.MeshToonMaterial({ color: 0x3a322d }),
+        castleStone: new THREE.MeshToonMaterial({ color: 0xf6efe2 }),
+        castleRed: new THREE.MeshToonMaterial({ color: 0xc92a2a }),
+        castleGreen: new THREE.MeshToonMaterial({ color: 0x1e6f50 }),
+        castleGold: new THREE.MeshToonMaterial({ color: 0xe6a817 }),
+        ironDark: new THREE.MeshToonMaterial({ color: 0x292524 }),
+        woodDark: new THREE.MeshToonMaterial({ color: 0x5c3a21 }),
+        woodWarm: new THREE.MeshToonMaterial({ color: 0x8c5832 }),
+        gingerBread: new THREE.MeshToonMaterial({ color: 0xb5651d }),
+        gingerDark: new THREE.MeshToonMaterial({ color: 0x8b4513 }),
+        icingWhite: new THREE.MeshToonMaterial({ color: 0xfffdf9 }),
+        christmasRed: new THREE.MeshToonMaterial({ color: 0xd62828 }),
+        crimsonDeep: new THREE.MeshToonMaterial({ color: 0x9e1b1b }),
+        christmasGreen: new THREE.MeshToonMaterial({ color: 0x236b43 }),
+        pineDark: new THREE.MeshToonMaterial({ color: 0x16472d }),
+        gold: new THREE.MeshToonMaterial({ color: 0xf5b727 }),
+        carrot: new THREE.MeshToonMaterial({ color: 0xf97316 }),
+        scarfRed: new THREE.MeshToonMaterial({ color: 0xd62828 }),
+        scarfGreen: new THREE.MeshToonMaterial({ color: 0x236b43 }),
+        santaSuit: new THREE.MeshToonMaterial({ color: 0xc92a2a }),
+        santaTrim: new THREE.MeshToonMaterial({ color: 0xffffff }),
+        skinWarm: new THREE.MeshToonMaterial({ color: 0xffcdb2 }),
+        elfGreen: new THREE.MeshToonMaterial({ color: 0x236b43 }),
+        elfRed: new THREE.MeshToonMaterial({ color: 0xc92a2a }),
+        reindeerBrown: new THREE.MeshToonMaterial({ color: 0x7f4f24 }),
+        reindeerLight: new THREE.MeshToonMaterial({ color: 0xa47148 }),
+        polarWhite: new THREE.MeshToonMaterial({ color: 0xf8fafc }),
+        cheekRose: new THREE.MeshToonMaterial({ color: 0xf28482 }),
+        foxOrange: new THREE.MeshToonMaterial({ color: 0xd95d39 }),
+        sheepWool: new THREE.MeshToonMaterial({ color: 0xfffdf9 }),
+        penguinBelly: new THREE.MeshToonMaterial({ color: 0xffffff }),
+        penguinBeak: new THREE.MeshToonMaterial({ color: 0xf59f00 }),
+        redNose: new THREE.MeshStandardMaterial({
+          color: 0xe63946,
+          emissive: 0xd62828,
+          emissiveIntensity: 1.7,
+          roughness: 0.25
+        }),
+        windowWarm: new THREE.MeshStandardMaterial({
+          color: 0xffe08a,
+          emissive: 0xf59f00,
+          emissiveIntensity: 1.45,
+          roughness: 0.25
+        })
+      };
+    }
+
+    function createNeonMaterial(baseHex, finalHex, delay = 0, speed = 2.5) {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          time: { value: 0 },
+          delay: { value: delay },
+          colorSpeed: { value: speed },
+          baseColor: { value: new THREE.Color(baseHex) },
+          finalColor: { value: new THREE.Color(finalHex) }
+        },
+        vertexShader: neonVertexShader,
+        fragmentShader: neonFragmentShader
+      });
+      neonMaterials.push(mat);
+      return mat;
+    }
+
+    /* ==========================================================================
+       UTILIDADES ESPACIALES: ESCALERAS/PUENTES Y NAVEGACIÓN ENTRE VILLAS
+       ========================================================================== */
+    function isClearOfFireAndObstacles(x, z, agentRadius = 0.42) {
+      for (const obs of obstacles) {
+        const dx = x - obs.x;
+        const dz = z - obs.z;
+        const minDist = obs.radius + agentRadius;
+        if (dx * dx + dz * dz < minDist * minDist) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function getBridgeProjection(x, z) {
+      for (const br of bridgeAnimators) {
+        const dx = x - br.midX;
+        const dz = z - br.midZ;
+        const localAlong = dx * br.dirX + dz * br.dirZ;
+        const localPerp = -dx * br.dirZ + dz * br.dirX;
+        if (Math.abs(localAlong) <= br.halfLength + 0.45 && Math.abs(localPerp) <= br.halfWidth + 0.35) {
+          return { br, localAlong, localPerp };
+        }
+      }
+      return null;
+    }
+
+    function getSurfaceHeightAt(x, z) {
+      const proj = getBridgeProjection(x, z);
+      if (proj) {
+        const { br, localAlong } = proj;
+        const t = THREE.MathUtils.clamp((localAlong + br.halfLength) / (br.halfLength * 2), 0, 1);
+        const arch = Math.sin(t * Math.PI) * br.archHeight;
+        const swayY = Math.sin(br.phase + t * Math.PI * 2) * 0.03;
+        return 0.48 + arch + swayY;
+      }
+      return 0.35;
+    }
+
+    function buildRouteBetweenVillas(fromVillaIdx, toVillaIdx, startX, startZ) {
+      const pts = [];
+      if (fromVillaIdx === toVillaIdx) {
+        const v = VILLAS[fromVillaIdx];
+        const ang = Math.random() * Math.PI * 2;
+        const dist = 1.3 + Math.random() * (v.radius - 2.3);
+        pts.push(new THREE.Vector3(v.x + Math.cos(ang) * dist, 0.35, v.z + Math.sin(ang) * dist));
+        return pts;
+      }
+
+      let br = bridgeAnimators.find(
+        b => (b.aIdx === fromVillaIdx && b.bIdx === toVillaIdx) ||
+             (b.aIdx === toVillaIdx && b.bIdx === fromVillaIdx)
+      );
+
+      if (!br && fromVillaIdx !== 0 && toVillaIdx !== 0) {
+        const r1 = buildRouteBetweenVillas(fromVillaIdx, 0, startX, startZ);
+        const castleMid = r1[r1.length - 1];
+        const r2 = buildRouteBetweenVillas(0, toVillaIdx, castleMid.x, castleMid.z);
+        return [...r1, ...r2];
+      }
+
+      if (br) {
+        const forward = br.aIdx === fromVillaIdx;
+        const pEntry = forward ? br.startWorld.clone() : br.endWorld.clone();
+        const pMid = new THREE.Vector3(br.midX, 0.35, br.midZ);
+        const pExit = forward ? br.endWorld.clone() : br.startWorld.clone();
+
+        const destV = VILLAS[toVillaIdx];
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 1.4 + Math.random() * 1.9;
+        const pFinal = new THREE.Vector3(
+          destV.x + Math.cos(ang) * rad,
+          0.35,
+          destV.z + Math.sin(ang) * rad
+        );
+
+        pts.push(pEntry, pMid, pExit, pFinal);
+      } else {
+        const destV = VILLAS[toVillaIdx];
+        pts.push(new THREE.Vector3(destV.x, 0.35, destV.z));
+      }
+
+      return pts;
+    }
+
+    /* ==========================================================================
+       6. CONSTRUCCIÓN ORGÁNICA Y NAVIDEÑA DE LAS 5 VILLAS Y CASTILLO DE SANTA
+       ========================================================================== */
+    function buildFiveVillasArchipelago() {
+      const mats = createMaterials();
+      const worldGroup = new THREE.Group();
+      scene.add(worldGroup);
+
+      const chimneyPoints = [];
+      const firePits = [];
+
+      function addDecoratedChristmasTree(x, z, scale = 1.0, giftCount = 5) {
+        const tree = new THREE.Group();
+        tree.position.set(x, 0.35, z);
+        tree.scale.setScalar(scale);
+
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 0.75, 14), mats.woodDark);
+        trunk.position.y = 0.38;
+        trunk.castShadow = true;
+        tree.add(trunk);
+
+        [
+          { r: 1.38, h: 1.18, y: 1.25 },
+          { r: 1.05, h: 1.05, y: 1.98 },
+          { r: 0.74, h: 0.9,  y: 2.62 },
+          { r: 0.42, h: 0.7,  y: 3.16 }
+        ].forEach((tier, idx) => {
+          const pts = [
+            new THREE.Vector2(0.02, -tier.h * 0.5),
+            new THREE.Vector2(tier.r, -tier.h * 0.35),
+            new THREE.Vector2(tier.r * 0.78, tier.h * 0.05),
+            new THREE.Vector2(0.02, tier.h * 0.5)
+          ];
+          const boughGeo = new THREE.LatheGeometry(pts, 18);
+          const bough = new THREE.Mesh(
+            boughGeo,
+            idx % 2 === 0 ? mats.christmasGreen : mats.pineDark
+          );
+          bough.position.y = tier.y;
+          bough.castShadow = true;
+          bough.receiveShadow = true;
+          tree.add(bough);
+
+          const snowRim = new THREE.Mesh(
+            new THREE.TorusGeometry(tier.r * 0.85, 0.055, 10, 20),
+            mats.snow
+          );
+          snowRim.rotation.x = Math.PI / 2;
+          snowRim.position.y = tier.y - tier.h * 0.34;
+          tree.add(snowRim);
+        });
+
+        const star = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.26, 1),
+          createNeonMaterial(0xffb703, 0xffffff, Math.random() * 4, 3.0)
+        );
+        star.position.y = 3.65;
+        tree.add(star);
+
+        const baubleGeo = new THREE.SphereGeometry(0.095, 14, 12);
+        const baubleMats = [mats.christmasRed, mats.gold, mats.christmasGreen, mats.santaTrim];
+        for (let i = 0; i < 18; i++) {
+          const ratio = i / 18;
+          const ang = ratio * Math.PI * 5;
+          const y = 0.9 + ratio * 2.35;
+          const rad = (1 - ratio * 0.78) * 1.25;
+          const b = new THREE.Mesh(baubleGeo, baubleMats[i % baubleMats.length]);
+          b.position.set(Math.cos(ang) * rad, y, Math.sin(ang) * rad);
+          tree.add(b);
+        }
+
+        const bulbGeo = new THREE.SphereGeometry(0.068, 10, 10);
+        for (let i = 0; i < 24; i++) {
+          const ratio = i / 24;
+          const ang = ratio * Math.PI * 6.5;
+          const y = 0.85 + ratio * 2.5;
+          const rad = (1 - ratio * 0.8) * 1.3;
+          const bMat = createNeonMaterial(
+            i % 2 === 0 ? 0xff2a55 : 0xffbe0b,
+            i % 2 === 0 ? 0xffd166 : 0x236b43,
+            i * 0.65,
+            3.0
+          );
+          const bulb = new THREE.Mesh(bulbGeo, bMat);
+          bulb.position.set(Math.cos(ang) * rad, y, Math.sin(ang) * rad);
+          tree.add(bulb);
+        }
+
+        const giftColors = [0xc92a2a, 0x236b43, 0xf5b727, 0x9e1b1b, 0xf8fafc];
+        for (let i = 0; i < giftCount; i++) {
+          const ang = (i / giftCount) * Math.PI * 2 + 0.35;
+          const dist = 0.85 + (i % 2) * 0.2;
+          const w = 0.26 + (i % 3) * 0.07;
+          const h = 0.22 + (i % 2) * 0.08;
+          const gGroup = new THREE.Group();
+          const gBox = new THREE.Mesh(
+            new THREE.BoxGeometry(w, h, w),
+            new THREE.MeshToonMaterial({ color: giftColors[i % giftColors.length] })
+          );
+          gBox.position.y = h / 2;
+          gBox.castShadow = true;
+          const ribbon = new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, h + 0.02, 0.05), mats.gold);
+          ribbon.position.y = h / 2;
+          gGroup.add(gBox, ribbon);
+          gGroup.position.set(Math.cos(ang) * dist, 0, Math.sin(ang) * dist);
+          gGroup.rotation.y = ang * 1.4;
+          tree.add(gGroup);
+        }
+
+        worldGroup.add(tree);
+        obstacles.push({ x, z, radius: 1.22 * scale });
+      }
+
+      function createThemedHouse({ x, z, rotY, w, h, d, wallMat, roofMat, trimMat, hasChimney, candyStripe = false, villaName = '' }) {
+        const house = new THREE.Group();
+        house.position.set(x, 0.35, z);
+        house.rotation.y = rotY;
+
+        const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+        body.position.y = h / 2;
+        body.castShadow = true;
+        body.receiveShadow = true;
+        house.add(body);
+
+        const cornerGeo = new THREE.CylinderGeometry(0.11, 0.12, h + 0.04, 12);
+        [
+          [-w / 2, -d / 2],
+          [w / 2, -d / 2],
+          [-w / 2, d / 2],
+          [w / 2, d / 2]
+        ].forEach(([px, pz]) => {
+          const p = new THREE.Mesh(cornerGeo, trimMat);
+          p.position.set(px, h / 2, pz);
+          house.add(p);
+        });
+
+        const roofH = h * 0.65;
+        const roofGeo = new THREE.CylinderGeometry(w * 0.54, w * 0.58, d + 0.24, 16, 1, false, 0, Math.PI);
+        roofGeo.rotateZ(Math.PI / 2);
+        roofGeo.rotateY(Math.PI / 2);
+        const roof = new THREE.Mesh(roofGeo, roofMat);
+        roof.position.y = h - 0.05;
+        roof.scale.set(1, roofH / (w * 0.55), 1);
+        roof.castShadow = true;
+        house.add(roof);
+
+        const snowRoofGeo = new THREE.CylinderGeometry(w * 0.56, w * 0.59, d + 0.28, 16, 1, false, 0, Math.PI);
+        snowRoofGeo.rotateZ(Math.PI / 2);
+        snowRoofGeo.rotateY(Math.PI / 2);
+        const snowRoof = new THREE.Mesh(snowRoofGeo, mats.snow);
+        snowRoof.position.y = h + 0.03;
+        snowRoof.scale.set(1, roofH / (w * 0.52), 1);
+        house.add(snowRoof);
+
+        const door = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.98, 0.16), trimMat);
+        door.position.set(0, 0.5, d / 2 + 0.03);
+        house.add(door);
+
+        const winGeo = new THREE.BoxGeometry(0.5, 0.5, 0.12);
+        [-w * 0.27, w * 0.27].forEach((wx) => {
+          const win = new THREE.Mesh(winGeo, mats.windowWarm);
+          win.position.set(wx, h * 0.55, d / 2 + 0.03);
+          house.add(win);
+        });
+
+        if (candyStripe) {
+          const caneGeo = new THREE.CylinderGeometry(0.055, 0.055, h + 0.18, 10);
+          const caneL = new THREE.Mesh(caneGeo, mats.christmasRed);
+          caneL.position.set(-w / 2 - 0.04, (h + 0.18) / 2, d / 2 + 0.05);
+          const caneR = new THREE.Mesh(caneGeo, mats.christmasRed);
+          caneR.position.set(w / 2 + 0.04, (h + 0.18) / 2, d / 2 + 0.05);
+          house.add(caneL, caneR);
+        }
+
+        const bulbGeo = new THREE.SphereGeometry(0.068, 10, 10);
+        for (let i = 0; i < 5; i++) {
+          const t = (i / 4) - 0.5;
+          const bMat = createNeonMaterial(
+            i % 2 === 0 ? 0xd62828 : 0xf5b727,
+            i % 2 === 0 ? 0xf5b727 : 0x236b43,
+            i * 0.7,
+            2.8
+          );
+          const bulb = new THREE.Mesh(bulbGeo, bMat);
+          bulb.position.set(t * w * 0.88, h - 0.02, d / 2 + 0.14);
+          house.add(bulb);
+        }
+
+        if (hasChimney) {
+          const chim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 1.15, 12), mats.stoneBase);
+          chim.position.set(w * 0.25, h + roofH * 0.45, -d * 0.12);
+          chim.castShadow = true;
+          house.add(chim);
+
+          house.updateMatrixWorld(true);
+          const chimWorld = new THREE.Vector3(
+            w * 0.25,
+            h + roofH * 0.45 + 0.62,
+            -d * 0.12
+          ).applyMatrix4(house.matrixWorld);
+          chimneyPoints.push(chimWorld);
+        }
+
+        worldGroup.add(house);
+        obstacles.push({ x, z, radius: Math.max(w, d) * 0.62 });
+
+        house.updateMatrixWorld(true);
+        const dropPt = new THREE.Vector3(0, 0.2, d / 2 + 0.72).applyMatrix4(house.matrixWorld);
+        houseDeliveryTargets.push({ pos: dropPt, villaName });
+      }
+
+      function addFirePit(x, z) {
+        const pitPos = new THREE.Vector3(x, 0.45, z);
+        const pitGroup = new THREE.Group();
+        pitGroup.position.copy(pitPos);
+
+        const stoneGeo = new THREE.SphereGeometry(0.16, 10, 8);
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          const st = new THREE.Mesh(stoneGeo, mats.stoneBase);
+          st.scale.set(1.1, 0.8, 1.0);
+          st.position.set(Math.cos(a) * 0.52, 0.05, Math.sin(a) * 0.52);
+          pitGroup.add(st);
+        }
+
+        const logGeo = new THREE.CapsuleGeometry(0.06, 0.55, 6, 8);
+        for (let i = 0; i < 3; i++) {
+          const log = new THREE.Mesh(logGeo, mats.woodDark);
+          log.position.y = 0.12;
+          log.rotation.z = Math.PI / 2.5;
+          log.rotation.y = (i * Math.PI) / 1.5;
+          pitGroup.add(log);
+        }
+
+        worldGroup.add(pitGroup);
+        firePits.push(pitPos);
+        obstacles.push({ x, z, radius: 1.55 });
+      }
+
+      // ------------------------------------------------------------------------
+      // 6.1 ISLAS DE LAS 5 VILLAS CON NIEVE ORGÁNICA ONDULADA
+      // ------------------------------------------------------------------------
+      VILLAS.forEach((v, idx) => {
+        const isle = new THREE.Group();
+        isle.position.set(v.x, 0, v.z);
+
+        const rockGeo = new THREE.CylinderGeometry(v.radius, v.radius * 0.76, 2.1, 32);
+        const rock = new THREE.Mesh(rockGeo, mats.stoneBase);
+        rock.position.y = -1.05;
+        rock.receiveShadow = true;
+        isle.add(rock);
+
+        const groundGeo = new THREE.CylinderGeometry(v.radius * 1.02, v.radius, 0.42, 32);
+        const ground = new THREE.Mesh(groundGeo, mats.snow);
+        ground.position.y = 0.15;
+        ground.receiveShadow = true;
+        isle.add(ground);
+
+        const driftGeo = new THREE.SphereGeometry(1, 14, 10);
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI * 2 + idx * 0.5;
+          const dr = new THREE.Mesh(driftGeo, mats.snow);
+          dr.position.set(Math.cos(a) * (v.radius * 0.65), 0.34, Math.sin(a) * (v.radius * 0.65));
+          dr.scale.set(1.35, 0.16, 1.15);
+          dr.receiveShadow = true;
+          isle.add(dr);
+        }
+
+        worldGroup.add(isle);
+      });
+
+      // ------------------------------------------------------------------------
+      // 6.2 VILLA 1 (CENTRO): CASTILLO DE SANTA CLAUS
+      // ------------------------------------------------------------------------
+      const vCastle = VILLAS[0];
+      const castleGroup = new THREE.Group();
+      castleGroup.position.set(vCastle.x, 0.35, vCastle.z - 0.5);
+
+      const centralHall = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.6, 2.2, 24), mats.castleStone);
+      centralHall.position.y = 1.1;
+      centralHall.castShadow = true;
+      centralHall.receiveShadow = true;
+      castleGroup.add(centralHall);
+
+      const domePts = [
+        new THREE.Vector2(0.02, 0.75),
+        new THREE.Vector2(0.55, 0.55),
+        new THREE.Vector2(1.15, 0.22),
+        new THREE.Vector2(1.52, -0.15)
+      ];
+      const dome = new THREE.Mesh(new THREE.LatheGeometry(domePts, 24), mats.castleGreen);
+      dome.position.y = 2.25;
+      dome.castShadow = true;
+      castleGroup.add(dome);
+
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 12), mats.castleGold);
+      finial.position.y = 3.08;
+      castleGroup.add(finial);
+
+      const wingLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 1.65, 18), mats.castleStone);
+      wingLeft.position.set(-1.35, 0.82, 0.1);
+      wingLeft.castShadow = true;
+      const wingRight = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.95, 1.65, 18), mats.castleStone);
+      wingRight.position.set(1.35, 0.82, 0.1);
+      wingRight.castShadow = true;
+      castleGroup.add(wingLeft, wingRight);
+
+      const spirePts = [
+        new THREE.Vector2(0.02, 1.15),
+        new THREE.Vector2(0.26, 0.65),
+        new THREE.Vector2(0.52, 0.15),
+        new THREE.Vector2(0.68, -0.25)
+      ];
+      const spireGeo = new THREE.LatheGeometry(spirePts, 18);
+
+      [
+        [-1.95, -0.75, 2.4, mats.castleRed],
+        [1.95, -0.75, 2.4, mats.castleRed],
+        [-1.35, 0.85, 1.9, mats.castleGold],
+        [1.35, 0.85, 1.9, mats.castleGold]
+      ].forEach(([tx, tz, th, rMat]) => {
+        const tow = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, th, 16), mats.castleStone);
+        tow.position.set(tx, th / 2, tz);
+        tow.castShadow = true;
+        const spire = new THREE.Mesh(spireGeo, rMat);
+        spire.position.set(tx, th + 0.18, tz);
+        spire.castShadow = true;
+        const snowCap = new THREE.Mesh(new THREE.SphereGeometry(0.52, 14, 10), mats.snow);
+        snowCap.scale.set(1.05, 0.35, 1.05);
+        snowCap.position.set(tx, th + 0.05, tz);
+        castleGroup.add(tow, spire, snowCap);
+      });
+
+      const archDoor = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.24, 16), mats.castleGold);
+      archDoor.rotation.x = Math.PI / 2;
+      archDoor.scale.set(1, 1, 2.2);
+      archDoor.position.set(0, 0.65, 1.48);
+      castleGroup.add(archDoor);
+
+      const castleGarland = new THREE.Mesh(
+        new THREE.TorusGeometry(1.56, 0.08, 10, 24),
+        createNeonMaterial(0xd62828, 0xf5b727, 0.5, 2.6)
+      );
+      castleGarland.rotation.x = Math.PI / 2;
+      castleGarland.position.y = 2.15;
+      castleGroup.add(castleGarland);
+
+      worldGroup.add(castleGroup);
+      obstacles.push({ x: vCastle.x, z: vCastle.z - 0.5, radius: 2.35 });
+      addDecoratedChristmasTree(vCastle.x + 2.5, vCastle.z + 2.2, 0.95, 6);
+      addFirePit(vCastle.x - 2.6, vCastle.z + 2.3);
+
+      // ------------------------------------------------------------------------
+      // 6.3 VILLA 2: VILLA GALLETA DE JENGIBRE
+      // ------------------------------------------------------------------------
+      const vGinger = VILLAS[1];
+      createThemedHouse({
+        x: vGinger.x - 1.6, z: vGinger.z - 1.7, rotY: 0.35,
+        w: 2.0, h: 1.6, d: 1.8,
+        wallMat: mats.gingerBread, roofMat: mats.icingWhite, trimMat: mats.christmasRed,
+        hasChimney: true, candyStripe: true, villaName: vGinger.name
+      });
+      createThemedHouse({
+        x: vGinger.x + 1.9, z: vGinger.z - 1.4, rotY: -0.4,
+        w: 1.9, h: 1.55, d: 1.8,
+        wallMat: mats.gingerDark, roofMat: mats.icingWhite, trimMat: mats.christmasGreen,
+        hasChimney: false, candyStripe: true, villaName: vGinger.name
+      });
+      addDecoratedChristmasTree(vGinger.x - 1.5, vGinger.z + 1.8, 0.88, 5);
+      addFirePit(vGinger.x + 1.5, vGinger.z + 1.9);
+
+      // ------------------------------------------------------------------------
+      // 6.4 VILLA 3: VILLA FÁBRICA DE JUGUETES
+      // ------------------------------------------------------------------------
+      const vToy = VILLAS[2];
+      createThemedHouse({
+        x: vToy.x - 1.7, z: vToy.z - 1.6, rotY: 0.3,
+        w: 2.1, h: 1.8, d: 1.9,
+        wallMat: mats.christmasGreen, roofMat: mats.gold, trimMat: mats.christmasRed,
+        hasChimney: true, villaName: vToy.name
+      });
+      createThemedHouse({
+        x: vToy.x + 1.8, z: vToy.z - 1.4, rotY: -0.35,
+        w: 1.9, h: 1.5, d: 1.8,
+        wallMat: mats.christmasRed, roofMat: mats.christmasGreen, trimMat: mats.gold,
+        hasChimney: false, villaName: vToy.name
+      });
+      addDecoratedChristmasTree(vToy.x + 1.5, vToy.z + 1.8, 0.9, 5);
+      addFirePit(vToy.x - 1.6, vToy.z + 1.8);
+
+      // ------------------------------------------------------------------------
+      // 6.5 VILLA 4: VILLA BASTÓN DE CARAMELO
+      // ------------------------------------------------------------------------
+      const vCandy = VILLAS[3];
+      createThemedHouse({
+        x: vCandy.x - 1.8, z: vCandy.z - 1.5, rotY: 0.4,
+        w: 2.0, h: 1.65, d: 1.8,
+        wallMat: mats.christmasRed, roofMat: mats.icingWhite, trimMat: mats.gold,
+        hasChimney: false, candyStripe: true, villaName: vCandy.name
+      });
+      createThemedHouse({
+        x: vCandy.x + 1.7, z: vCandy.z - 1.7, rotY: -0.35,
+        w: 2.0, h: 1.6, d: 1.8,
+        wallMat: mats.christmasGreen, roofMat: mats.icingWhite, trimMat: mats.christmasRed,
+        hasChimney: true, candyStripe: true, villaName: vCandy.name
+      });
+      addDecoratedChristmasTree(vCandy.x - 1.5, vCandy.z + 1.8, 0.88, 5);
+      addFirePit(vCandy.x + 1.4, vCandy.z + 1.8);
+
+      // ------------------------------------------------------------------------
+      // 6.6 VILLA 5: VILLA NEVADA BOREAL
+      // ------------------------------------------------------------------------
+      const vAurora = VILLAS[4];
+      createThemedHouse({
+        x: vAurora.x - 1.7, z: vAurora.z - 1.7, rotY: 0.35,
+        w: 2.0, h: 1.7, d: 1.8,
+        wallMat: mats.warmCream, roofMat: mats.christmasRed, trimMat: mats.christmasGreen,
+        hasChimney: false, villaName: vAurora.name
+      });
+      createThemedHouse({
+        x: vAurora.x + 1.8, z: vAurora.z - 1.5, rotY: -0.4,
+        w: 1.9, h: 1.6, d: 1.8,
+        wallMat: mats.christmasGreen, roofMat: mats.gold, trimMat: mats.snow,
+        hasChimney: true, villaName: vAurora.name
+      });
+      addDecoratedChristmasTree(vAurora.x + 1.5, vAurora.z + 1.8, 0.9, 5);
+      addFirePit(vAurora.x - 1.5, vAurora.z + 1.8);
+
+      // ------------------------------------------------------------------------
+      // 6.7 PUENTES / ESCALERAS CONECTANDO VILLAS
+      // ------------------------------------------------------------------------
+      const bridgeConnections = [
+        [0, 1],
+        [0, 2],
+        [0, 3],
+        [0, 4],
+        [1, 2],
+        [3, 4]
+      ];
+      bridgeConnections.forEach(([aIdx, bIdx], idx) => {
+        buildFlexibleWoodenBridge(worldGroup, mats, aIdx, bIdx, idx * 1.1);
+      });
+
+      // ------------------------------------------------------------------------
+      // 6.8 TREN NAVIDEÑO, SANTA CLAUS, RENOS Y AVIONETA CON BANDEROLA ALINEADA
+      // ------------------------------------------------------------------------
+      buildChristmasTrain(worldGroup, mats, vCastle);
+      buildSantaAndReindeer(worldGroup, mats, vCastle);
+      buildAdvertisingAirplane(worldGroup, mats);
+
+      // ------------------------------------------------------------------------
+      // 6.9 DUENDES REPARTIDORES DE REGALOS PASANDO POR EL CENTRO DE LAS ESCALERAS
+      // ------------------------------------------------------------------------
+      buildGiftDeliveryElves(worldGroup, mats);
+
+      // ------------------------------------------------------------------------
+      // 6.10 MUCHOS OSOS, PINGÜINOS, CONEJOS Y DUENDES CON RUTAS ENTRE VILLAS
+      // ------------------------------------------------------------------------
+      buildRoamingCharactersAndAnimals(worldGroup, mats);
+
+      return { chimneyPoints, firePits };
+    }
+
+    /* ==========================================================================
+       PUENTE / ESCALERA DE MADERA CON TRAZADO EXACTO PARA PASO CENTRAL
+       ========================================================================== */
+    function buildFlexibleWoodenBridge(parentGroup, mats, aIdx, bIdx, phaseOffset) {
+      const villaA = VILLAS[aIdx];
+      const villaB = VILLAS[bIdx];
+      const pA = new THREE.Vector3(villaA.x, 0.35, villaA.z);
+      const pB = new THREE.Vector3(villaB.x, 0.35, villaB.z);
+      const dir = new THREE.Vector3().subVectors(pB, pA).normalize();
+
+      const start = pA.clone().addScaledVector(dir, villaA.radius * 0.72);
+      const end = pB.clone().addScaledVector(dir, -villaB.radius * 0.72);
+
+      const totalDist = start.distanceTo(end);
+      const mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+      const angleY = Math.atan2(dir.x, dir.z);
+
+      const bridgeGroup = new THREE.Group();
+      bridgeGroup.position.set(mid.x, 0.35, mid.z);
+      bridgeGroup.rotation.y = angleY;
+
+      const plankCount = 16;
+      const plankGeo = new THREE.BoxGeometry(1.56, 0.075, (totalDist / plankCount) * 0.84);
+      const planks = [];
+
+      const archHeight = 0.42;
+      for (let i = 0; i < plankCount; i++) {
+        const t = i / (plankCount - 1);
+        const zLocal = (t - 0.5) * totalDist;
+        const yLocal = Math.sin(t * Math.PI) * archHeight + 0.12;
+
+        const plank = new THREE.Mesh(plankGeo, i % 2 === 0 ? mats.woodWarm : mats.woodDark);
+        plank.position.set(0, yLocal, zLocal);
+        plank.castShadow = true;
+        plank.receiveShadow = true;
+        bridgeGroup.add(plank);
+        planks.push({ mesh: plank, baseY: yLocal, t });
+      }
+
+      const ropeGeo = new THREE.CylinderGeometry(0.025, 0.025, totalDist, 8);
+      ropeGeo.rotateX(Math.PI / 2);
+      [-0.74, 0.74].forEach((rx) => {
+        const rope = new THREE.Mesh(ropeGeo, mats.christmasRed);
+        rope.position.set(rx, 0.46, 0);
+        rope.rotation.x = 0.05;
+        bridgeGroup.add(rope);
+      });
+
+      parentGroup.add(bridgeGroup);
+
+      const flatDir = new THREE.Vector3(dir.x, 0, dir.z).normalize();
+      bridgeAnimators.push({
+        aIdx,
+        bIdx,
+        startWorld: new THREE.Vector3(start.x, 0.35, start.z),
+        endWorld: new THREE.Vector3(end.x, 0.35, end.z),
+        group: bridgeGroup,
+        planks,
+        midX: mid.x,
+        midZ: mid.z,
+        dirX: flatDir.x,
+        dirZ: flatDir.z,
+        halfLength: totalDist * 0.5,
+        halfWidth: 0.78,
+        archHeight,
+        phase: phaseOffset,
+        update(elapsed) {
+          this.group.rotation.z = Math.sin(elapsed * 1.3 + this.phase) * 0.015;
+          this.group.position.y = 0.35 + Math.cos(elapsed * 1.05 + this.phase) * 0.015;
+
+          for (let i = 0; i < this.planks.length; i++) {
+            const p = this.planks[i];
+            p.mesh.position.y = p.baseY + Math.sin(elapsed * 2.0 + this.phase + p.t * Math.PI * 2) * 0.022;
+          }
+        }
+      });
+    }
+
+    /* ==========================================================================
+       AVIONETA CON BANDEROLA ALINEADA DETRÁS (COMO EN LA IMAGEN DE REFERENCIA)
+       ========================================================================== */
+    function buildAdvertisingAirplane(parentGroup, mats) {
+      const flightGroup = new THREE.Group();
+      const aircraft = new THREE.Group();
+      aircraft.rotation.y = Math.PI / 2;
+
+      const fuselage = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.36, 1.85, 8, 14),
+        mats.christmasRed
+      );
+      fuselage.rotation.x = Math.PI / 2;
+      fuselage.castShadow = true;
+      aircraft.add(fuselage);
+
+      const cockpit = new THREE.Mesh(
+        new THREE.SphereGeometry(0.32, 12, 10),
+        mats.warmCream
+      );
+      cockpit.scale.set(0.9, 0.75, 1.35);
+      cockpit.position.set(0, 0.22, 0.15);
+      aircraft.add(cockpit);
+
+      const mainWing = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.08, 0.72), mats.warmCream);
+      mainWing.position.set(0, 0.12, 0.1);
+      mainWing.castShadow = true;
+      aircraft.add(mainWing);
+
+      const wingTipL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.72), mats.gold);
+      wingTipL.position.set(-1.75, 0.14, 0.1);
+      const wingTipR = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.72), mats.gold);
+      wingTipR.position.set(1.75, 0.14, 0.1);
+      aircraft.add(wingTipL, wingTipR);
+
+      const tailFin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.65, 0.45), mats.christmasGreen);
+      tailFin.position.set(0, 0.32, -1.05);
+      const tailWing = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.06, 0.36), mats.warmCream);
+      tailWing.position.set(0, 0.12, -1.05);
+      aircraft.add(tailFin, tailWing);
+
+      const propellerGroup = new THREE.Group();
+      propellerGroup.position.set(0, 0, 1.32);
+      const blade1 = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.09, 0.03), mats.ironDark);
+      const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.95, 0.03), mats.ironDark);
+      const spinner = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 10), mats.gold);
+      spinner.rotation.x = Math.PI / 2;
+      spinner.position.z = 0.08;
+      propellerGroup.add(blade1, blade2, spinner);
+      aircraft.add(propellerGroup);
+
+      flightGroup.add(aircraft);
+
+      const towRope = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.015, 0.015, 2.4, 6),
+        mats.warmCream
+      );
+      towRope.rotation.z = Math.PI / 2;
+      towRope.position.set(-2.45, -0.05, 0);
+      flightGroup.add(towRope);
+
+      const bannerLength = 13.5;
+      const bannerHeight = 1.95;
+      const bannerGeo = new THREE.PlaneGeometry(bannerLength, bannerHeight, 32, 2);
+      const bannerTex = createBannerTexture();
+      const bannerMat = new THREE.MeshBasicMaterial({
+        map: bannerTex,
+        side: THREE.DoubleSide
+      });
+      const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
+      bannerMesh.position.set(-3.65 - bannerLength * 0.5, -0.05, 0);
+      flightGroup.add(bannerMesh);
+
+      parentGroup.add(flightGroup);
+
+      bannerPlaneAnimator = {
+        angle: 0,
+        speed: 0.2,
+        orbitX: 22.0,
+        orbitZ: 16.5,
+        baseY: 11.4,
+        update(delta, elapsed) {
+          this.angle += this.speed * delta;
+          propellerGroup.rotation.z += 28 * delta;
+
+          const x = Math.cos(this.angle) * this.orbitX;
+          const z = Math.sin(this.angle) * this.orbitZ - 2.0;
+          const y = this.baseY + Math.sin(elapsed * 1.4) * 0.55;
+          flightGroup.position.set(x, y, z);
+
+          const dx = -Math.sin(this.angle) * this.orbitX;
+          const dz = Math.cos(this.angle) * this.orbitZ;
+          const yaw = Math.atan2(-dz, dx);
+          flightGroup.rotation.set(0, yaw, Math.sin(elapsed * 1.4) * 0.04);
+
+          const pos = bannerGeo.attributes.position;
+          for (let i = 0; i < pos.count; i++) {
+            const px = pos.getX(i);
+            const distFromTail = Math.max(0, (bannerLength * 0.5) - px);
+            const amp = Math.min(0.45, distFromTail * 0.032);
+            const waveY = Math.sin(px * 0.75 + elapsed * 7.5) * amp;
+            const waveZ = Math.cos(px * 0.55 + elapsed * 6.0) * amp * 0.6;
+            pos.setY(i, pos.getY(i) + waveY * 0.12);
+            pos.setZ(i, waveZ);
+          }
+          pos.needsUpdate = true;
+        }
+      };
+    }
+
+    /* ==========================================================================
+       TREN NAVIDEÑO EN CASTILLO DE SANTA
+       ========================================================================== */
+    function buildChristmasTrain(parentGroup, mats, centerVilla) {
+      const trackRadius = 4.25;
+      const trackY = 0.38;
+
+      const sleeperGeo = new THREE.BoxGeometry(0.5, 0.04, 0.11);
+      for (let i = 0; i < 44; i++) {
+        const angle = (i / 44) * Math.PI * 2;
+        const sleeper = new THREE.Mesh(sleeperGeo, mats.woodDark);
+        sleeper.position.set(
+          centerVilla.x + Math.cos(angle) * trackRadius,
+          trackY,
+          centerVilla.z + Math.sin(angle) * trackRadius
+        );
+        sleeper.rotation.y = -angle + Math.PI / 2;
+        parentGroup.add(sleeper);
+      }
+
+      const railInner = new THREE.Mesh(
+        new THREE.TorusGeometry(trackRadius - 0.16, 0.022, 8, 48),
+        mats.ironDark
+      );
+      railInner.rotation.x = Math.PI / 2;
+      railInner.position.set(centerVilla.x, trackY + 0.03, centerVilla.z);
+      parentGroup.add(railInner);
+
+      const railOuter = new THREE.Mesh(
+        new THREE.TorusGeometry(trackRadius + 0.16, 0.022, 8, 48),
+        mats.ironDark
+      );
+      railOuter.rotation.x = Math.PI / 2;
+      railOuter.position.set(centerVilla.x, trackY + 0.03, centerVilla.z);
+      parentGroup.add(railOuter);
+
+      const loco = new THREE.Group();
+      const boiler = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.72, 14), mats.christmasRed);
+      boiler.rotation.x = Math.PI / 2;
+      boiler.position.set(0, 0.35, 0.08);
+      boiler.castShadow = true;
+      loco.add(boiler);
+
+      const cabin = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.44, 14), mats.christmasGreen);
+      cabin.position.set(0, 0.41, -0.3);
+      cabin.castShadow = true;
+      loco.add(cabin);
+
+      const headLight = new THREE.Mesh(
+        new THREE.SphereGeometry(0.08, 10, 10),
+        createNeonMaterial(0xffe169, 0xffffff, 0.2, 4.0)
+      );
+      headLight.position.set(0, 0.38, 0.46);
+      loco.add(headLight);
+
+      const wagon = new THREE.Group();
+      const wBox = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.32, 0.82), mats.christmasGreen);
+      wBox.position.y = 0.3;
+      wBox.castShadow = true;
+      wagon.add(wBox);
+
+      const wGift = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.22, 0.26), mats.gold);
+      wGift.position.y = 0.57;
+      wagon.add(wGift);
+
+      parentGroup.add(loco, wagon);
+
+      trainAnimator = {
+        angle: 0,
+        speed: 0.48,
+        update(delta) {
+          this.angle += this.speed * delta;
+          [
+            { mesh: loco, offset: 0 },
+            { mesh: wagon, offset: -0.32 }
+          ].forEach((car) => {
+            const a = this.angle + car.offset;
+            const x = centerVilla.x + Math.cos(a) * trackRadius;
+            const z = centerVilla.z + Math.sin(a) * trackRadius;
+            car.mesh.position.set(x, trackY, z);
+            const na = a + 0.03;
+            car.mesh.lookAt(
+              centerVilla.x + Math.cos(na) * trackRadius,
+              trackY,
+              centerVilla.z + Math.sin(na) * trackRadius
+            );
+          });
+        }
+      };
+    }
+
+    /* ==========================================================================
+       SANTA CLAUS SALUDANDO Y RENOS CORRIENDO
+       ========================================================================== */
+    function buildSantaAndReindeer(parentGroup, mats, centerVilla) {
+      const sleighGroup = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.72, 8, 14), mats.santaSuit);
+      body.rotation.x = Math.PI / 2;
+      body.position.y = 0.38;
+      body.castShadow = true;
+      sleighGroup.add(body);
+
+      const santaHead = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), mats.skinWarm);
+      santaHead.position.set(0, 0.92, 0.1);
+      const santaHat = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.32, 12), mats.santaSuit);
+      santaHat.position.set(0, 1.16, 0.08);
+      santaHat.rotation.x = -0.2;
+      sleighGroup.add(santaHead, santaHat);
+
+      const armPivot = new THREE.Group();
+      armPivot.position.set(0.24, 0.75, 0.1);
+      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.22, 6, 8), mats.santaSuit);
+      arm.position.y = 0.14;
+      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), mats.santaTrim);
+      hand.position.y = 0.28;
+      armPivot.add(arm, hand);
+      sleighGroup.add(armPivot);
+
+      parentGroup.add(sleighGroup);
+
+      const deer = new THREE.Group();
+      const dBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.42, 6, 10), mats.reindeerBrown);
+      dBody.rotation.x = Math.PI / 2;
+      dBody.position.y = 0.45;
+      dBody.castShadow = true;
+      const dHead = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), mats.reindeerBrown);
+      dHead.position.set(0, 0.75, 0.34);
+      const dNose = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), mats.redNose);
+      dNose.position.set(0, 0.75, 0.48);
+      deer.add(dBody, dHead, dNose);
+
+      const legGeo = new THREE.CapsuleGeometry(0.055, 0.24, 4, 8);
+      const legs = [
+        [-0.09, 0.34, 0.22, 0],
+        [0.09, 0.34, 0.22, Math.PI],
+        [-0.09, 0.34, -0.22, Math.PI],
+        [0.09, 0.34, -0.22, 0]
+      ].map(([lx, ly, lz, phase]) => {
+        const piv = new THREE.Group();
+        piv.position.set(lx, ly, lz);
+        const lg = new THREE.Mesh(legGeo, mats.reindeerLight);
+        lg.position.y = -0.15;
+        piv.add(lg);
+        deer.add(piv);
+        return { piv, phase };
+      });
+
+      parentGroup.add(deer);
+
+      santaSleighAnimator = {
+        angle: 0,
+        speed: 0.28,
+        update(delta, elapsed) {
+          this.angle += this.speed * delta;
+          const r = 4.85;
+          const baseY = 1.45 + Math.sin(elapsed * 3.5) * 0.1;
+          const sx = centerVilla.x + Math.cos(this.angle) * r;
+          const sz = centerVilla.z + Math.sin(this.angle) * r;
+          sleighGroup.position.set(sx, baseY, sz);
+
+          const nsx = centerVilla.x + Math.cos(this.angle + 0.05) * r;
+          const nsz = centerVilla.z + Math.sin(this.angle + 0.05) * r;
+          sleighGroup.lookAt(nsx, baseY, nsz);
+
+          armPivot.rotation.z = -0.75 + Math.sin(elapsed * 6.5) * 0.38;
+
+          const da = this.angle + 0.34;
+          const gallop = Math.abs(Math.sin(elapsed * 9.5)) * 0.08;
+          deer.position.set(
+            centerVilla.x + Math.cos(da) * r,
+            baseY - 0.15 + gallop,
+            centerVilla.z + Math.sin(da) * r
+          );
+          const nda = da + 0.05;
+          deer.lookAt(
+            centerVilla.x + Math.cos(nda) * r,
+            baseY - 0.15 + gallop,
+            centerVilla.z + Math.sin(nda) * r
+          );
+
+          for (const l of legs) {
+            l.piv.rotation.x = Math.sin(elapsed * 10.5 + l.phase) * 0.55;
+          }
+        }
+      };
+    }
+
+    /* ==========================================================================
+       DUENDES QUE SACAN REGALOS DEL CASTILLO Y PASAN POR EL CENTRO DE LAS ESCALERAS
+       ========================================================================== */
+    function buildGiftDeliveryElves(parentGroup, mats) {
+      const giftColors = [0xc92a2a, 0x236b43, 0xf5b727, 0x9e1b1b, 0xf8fafc];
+
+      const emergingGift = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, 0.2, 0.24),
+        new THREE.MeshToonMaterial({ color: 0xc92a2a })
+      );
+      emergingGift.castShadow = true;
+      parentGroup.add(emergingGift);
+
+      for (let i = 0; i < 8; i++) {
+        const elfGroup = new THREE.Group();
+        const body = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.11, 0.2, 6, 10),
+          i % 2 === 0 ? mats.elfGreen : mats.elfRed
+        );
+        body.position.y = 0.24;
+        body.castShadow = true;
+
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), mats.skinWarm);
+        head.position.y = 0.48;
+
+        const hat = new THREE.Mesh(
+          new THREE.ConeGeometry(0.125, 0.26, 12),
+          i % 2 === 0 ? mats.elfRed : mats.elfGreen
+        );
+        hat.position.set(0, 0.68, -0.02);
+        hat.rotation.x = -0.15;
+
+        const carriedGift = new THREE.Mesh(
+          new THREE.BoxGeometry(0.22, 0.18, 0.22),
+          new THREE.MeshToonMaterial({ color: giftColors[i % giftColors.length] })
+        );
+        carriedGift.position.set(0, 0.35, 0.19);
+        carriedGift.castShadow = true;
+
+        elfGroup.add(body, head, hat, carriedGift);
+        parentGroup.add(elfGroup);
+
+        const destVillaIdx = (i % 4) + 1;
+        const targetInfo = houseDeliveryTargets[i % houseDeliveryTargets.length];
+        const routePts = buildRouteBetweenVillas(0, destVillaIdx, castleGiftSpawn.x, castleGiftSpawn.z);
+        const waypoints = [castleGiftSpawn.clone(), ...routePts, targetInfo.pos.clone()];
+
+        deliveryElves.push({
+          mesh: elfGroup,
+          carriedGift,
+          waypoints,
+          segment: 0,
+          t: i * 0.125,
+          speed: 0.42 + (i % 3) * 0.05,
+          placedGifts: [],
+          update(delta, elapsed) {
+            const emergeCycle = (elapsed * 0.55 + i * 0.125) % 1.0;
+            emergingGift.position.set(
+              castleGiftSpawn.x,
+              0.5 + Math.sin(emergeCycle * Math.PI) * 0.14,
+              castleGiftSpawn.z + emergeCycle * 0.55
+            );
+            emergingGift.rotation.y = elapsed * 1.4;
+
+            this.t += this.speed * delta;
+            if (this.t >= 1.0) {
+              this.t = 0;
+              this.segment++;
+
+              if (this.segment === this.waypoints.length - 1) {
+                const dropped = new THREE.Mesh(
+                  new THREE.BoxGeometry(0.22, 0.18, 0.22),
+                  this.carriedGift.material
+                );
+                const jitterX = (Math.random() - 0.5) * 0.5;
+                const jitterZ = (Math.random() - 0.5) * 0.5;
+                dropped.position.set(
+                  targetInfo.pos.x + jitterX,
+                  0.44,
+                  targetInfo.pos.z + jitterZ
+                );
+                dropped.castShadow = true;
+                parentGroup.add(dropped);
+                this.placedGifts.push(dropped);
+
+                if (this.placedGifts.length > 3) {
+                  const old = this.placedGifts.shift();
+                  parentGroup.remove(old);
+                }
+
+                const nextIdx = (Math.floor(Math.random() * 4) + 1);
+                const nextRoute = buildRouteBetweenVillas(0, nextIdx, castleGiftSpawn.x, castleGiftSpawn.z);
+                const nextHouse = houseDeliveryTargets[nextIdx % houseDeliveryTargets.length];
+                this.waypoints = [castleGiftSpawn.clone(), ...nextRoute, nextHouse.pos.clone()];
+              } else if (this.segment >= this.waypoints.length) {
+                this.segment = 0;
+              }
+            }
+
+            const a = this.waypoints[this.segment];
+            const b = this.waypoints[Math.min(this.segment + 1, this.waypoints.length - 1)];
+            let curX = THREE.MathUtils.lerp(a.x, b.x, this.t);
+            let curZ = THREE.MathUtils.lerp(a.z, b.z, this.t);
+
+            const proj = getBridgeProjection(curX, curZ);
+            if (proj) {
+              curX -= proj.localPerp * (-proj.br.dirZ);
+              curZ -= proj.localPerp * proj.br.dirX;
+            }
+
+            const stepBob = Math.abs(Math.sin(elapsed * 4.2 + i)) * 0.04;
+            const curY = getSurfaceHeightAt(curX, curZ) + stepBob;
+
+            this.mesh.position.set(curX, curY, curZ);
+            this.mesh.rotation.z = Math.sin(elapsed * 4.2 + i) * 0.05;
+            this.mesh.lookAt(b.x, curY, b.z);
+          }
+        });
+      }
+    }
+
+    /* ==========================================================================
+       MUCHOS OSOS, PINGÜINOS, CONEJOS Y DUENDES CON NAVEGACIÓN REAL ENTRE VILLAS
+       ========================================================================== */
+    function buildRoamingCharactersAndAnimals(parentGroup, mats) {
+      function createCuteElf(suitMat, hatMat) {
+        const g = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.2, 6, 10), suitMat);
+        body.position.y = 0.24;
+        body.castShadow = true;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), mats.skinWarm);
+        head.position.y = 0.48;
+        const hat = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.27, 12), hatMat);
+        hat.position.set(0, 0.69, -0.02);
+        hat.rotation.x = -0.15;
+        const cheekL = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), mats.cheekRose);
+        cheekL.position.set(-0.062, 0.46, 0.095);
+        const cheekR = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), mats.cheekRose);
+        cheekR.position.set(0.062, 0.46, 0.095);
+        g.add(body, head, hat, cheekL, cheekR);
+        return { mesh: g, type: 'elf' };
+      }
+
+      function createRealisticPolarBear(scale = 1.0) {
+        const g = new THREE.Group();
+        g.scale.setScalar(scale);
+
+        const bodyPivot = new THREE.Group();
+        bodyPivot.position.y = 0.34;
+        g.add(bodyPivot);
+
+        const torso = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), mats.polarWhite);
+        torso.scale.set(1.05, 0.92, 1.35);
+        torso.castShadow = true;
+        bodyPivot.add(torso);
+
+        const headPivot = new THREE.Group();
+        headPivot.position.set(0, 0.14, 0.34);
+        bodyPivot.add(headPivot);
+
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 14, 12), mats.polarWhite);
+        head.castShadow = true;
+        const snout = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), mats.polarWhite);
+        snout.scale.set(1.1, 0.85, 1.2);
+        snout.position.set(0, -0.04, 0.18);
+        const nose = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), mats.ironDark);
+        nose.position.set(0, -0.02, 0.26);
+        const earL = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), mats.polarWhite);
+        earL.position.set(-0.13, 0.16, -0.02);
+        const earR = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), mats.polarWhite);
+        earR.position.set(0.13, 0.16, -0.02);
+        headPivot.add(head, snout, nose, earL, earR);
+
+        const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.036, 8, 14), mats.scarfRed);
+        scarf.rotation.x = Math.PI / 2;
+        scarf.position.set(0, 0.04, 0.22);
+        bodyPivot.add(scarf);
+
+        const legGeo = new THREE.CapsuleGeometry(0.065, 0.14, 6, 8);
+        const legSpecs = [
+          [-0.16, -0.08, 0.22, 0],
+          [0.16, -0.08, 0.22, Math.PI],
+          [-0.16, -0.08, -0.22, Math.PI],
+          [0.16, -0.08, -0.22, 0]
+        ];
+        const legs = legSpecs.map(([lx, ly, lz, phase]) => {
+          const piv = new THREE.Group();
+          piv.position.set(lx, ly, lz);
+          const limb = new THREE.Mesh(legGeo, mats.polarWhite);
+          limb.position.y = -0.1;
+          limb.castShadow = true;
+          piv.add(limb);
+          bodyPivot.add(piv);
+          return { piv, phase };
+        });
+
+        return { mesh: g, bodyPivot, headPivot, legs, type: 'bear' };
+      }
+
+      function createBunny() {
+        const g = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 10), mats.snow);
+        body.scale.set(0.95, 0.9, 1.2);
+        body.position.y = 0.14;
+        body.castShadow = true;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), mats.snow);
+        head.position.set(0, 0.24, 0.12);
+        const earGeo = new THREE.CapsuleGeometry(0.025, 0.1, 4, 8);
+        const earL = new THREE.Mesh(earGeo, mats.snow);
+        earL.position.set(-0.045, 0.37, 0.1);
+        const earR = new THREE.Mesh(earGeo, mats.snow);
+        earR.position.set(0.045, 0.37, 0.1);
+        const tail = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), mats.cheekRose);
+        tail.position.set(0, 0.16, -0.16);
+        g.add(body, head, earL, earR, tail);
+        return { mesh: g, type: 'bunny' };
+      }
+
+      function createPenguin() {
+        const g = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.18, 6, 12), mats.ironDark);
+        body.position.y = 0.23;
+        body.castShadow = true;
+        const belly = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10), mats.penguinBelly);
+        belly.scale.set(0.85, 1.1, 0.65);
+        belly.position.set(0, 0.22, 0.07);
+        const beak = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.09, 8), mats.penguinBeak);
+        beak.rotation.x = Math.PI / 2;
+        beak.position.set(0, 0.33, 0.15);
+        const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 8, 12), mats.scarfRed);
+        scarf.rotation.x = Math.PI / 2;
+        scarf.position.set(0, 0.3, 0.02);
+        g.add(body, belly, beak, scarf);
+        return { mesh: g, type: 'penguin' };
+      }
+
+      const actorsList = [
+        { ...createRealisticPolarBear(1.02), villaIdx: 4, x: VILLAS[4].x, z: VILLAS[4].z - 0.6, speed: 0.92 },
+        { ...createRealisticPolarBear(0.92), villaIdx: 0, x: VILLAS[0].x - 1.4, z: VILLAS[0].z - 0.5, speed: 0.88 },
+        { ...createRealisticPolarBear(0.96), villaIdx: 2, x: VILLAS[2].x - 0.6, z: VILLAS[2].z + 0.9, speed: 0.9 },
+        { ...createRealisticPolarBear(0.88), villaIdx: 1, x: VILLAS[1].x + 0.5, z: VILLAS[1].z + 0.8, speed: 0.86 },
+        { ...createRealisticPolarBear(1.0),  villaIdx: 3, x: VILLAS[3].x - 0.5, z: VILLAS[3].z + 0.7, speed: 0.92 },
+        { ...createRealisticPolarBear(0.94), villaIdx: 0, x: VILLAS[0].x + 1.4, z: VILLAS[0].z - 0.7, speed: 0.88 },
+
+        { ...createPenguin(), villaIdx: 4, x: VILLAS[4].x + 0.9, z: VILLAS[4].z + 0.8, speed: 1.25 },
+        { ...createPenguin(), villaIdx: 2, x: VILLAS[2].x + 0.8, z: VILLAS[2].z + 0.9, speed: 1.22 },
+        { ...createPenguin(), villaIdx: 0, x: VILLAS[0].x + 1.5, z: VILLAS[0].z + 0.6, speed: 1.2 },
+        { ...createPenguin(), villaIdx: 1, x: VILLAS[1].x - 0.8, z: VILLAS[1].z + 0.6, speed: 1.25 },
+        { ...createPenguin(), villaIdx: 3, x: VILLAS[3].x + 0.8, z: VILLAS[3].z + 0.5, speed: 1.2 },
+        { ...createPenguin(), villaIdx: 4, x: VILLAS[4].x - 0.8, z: VILLAS[4].z + 0.5, speed: 1.24 },
+
+        { ...createBunny(), villaIdx: 1, x: VILLAS[1].x - 1.0, z: VILLAS[1].z + 1.2, speed: 1.45 },
+        { ...createBunny(), villaIdx: 3, x: VILLAS[3].x + 1.1, z: VILLAS[3].z + 0.6, speed: 1.4 },
+        { ...createBunny(), villaIdx: 2, x: VILLAS[2].x - 1.0, z: VILLAS[2].z - 0.6, speed: 1.42 },
+        { ...createBunny(), villaIdx: 0, x: VILLAS[0].x - 1.1, z: VILLAS[0].z + 1.2, speed: 1.45 },
+        { ...createBunny(), villaIdx: 4, x: VILLAS[4].x + 0.6, z: VILLAS[4].z - 0.9, speed: 1.38 },
+        { ...createBunny(), villaIdx: 1, x: VILLAS[1].x + 0.8, z: VILLAS[1].z - 0.6, speed: 1.44 },
+
+        { ...createCuteElf(mats.elfGreen, mats.elfRed), villaIdx: 0, x: VILLAS[0].x + 1.1, z: VILLAS[0].z + 1.5, speed: 0.65 },
+        { ...createCuteElf(mats.elfRed, mats.gold),     villaIdx: 0, x: VILLAS[0].x - 1.2, z: VILLAS[0].z + 1.4, speed: 0.6 },
+        { ...createCuteElf(mats.elfGreen, mats.gold),     villaIdx: 1, x: VILLAS[1].x + 0.6, z: VILLAS[1].z + 0.8, speed: 0.62 },
+        { ...createCuteElf(mats.elfRed, mats.elfGreen), villaIdx: 2, x: VILLAS[2].x - 0.8, z: VILLAS[2].z + 0.7, speed: 0.64 },
+        { ...createCuteElf(mats.elfRed, mats.gold),     villaIdx: 2, x: VILLAS[2].x + 0.9, z: VILLAS[2].z - 0.6, speed: 0.58 },
+        { ...createCuteElf(mats.elfGreen, mats.gold),     villaIdx: 3, x: VILLAS[3].x - 0.7, z: VILLAS[3].z - 0.5, speed: 0.62 },
+        { ...createCuteElf(mats.elfRed, mats.elfGreen), villaIdx: 4, x: VILLAS[4].x + 0.8, z: VILLAS[4].z + 0.6, speed: 0.6 },
+        { ...createCuteElf(mats.elfGreen, mats.elfRed), villaIdx: 4, x: VILLAS[4].x - 0.9, z: VILLAS[4].z - 0.7, speed: 0.58 }
+      ];
+
+      actorsList.forEach((act, idx) => {
+        parentGroup.add(act.mesh);
+
+        const pickNextVillaDestination = (currentVillaIdx, curX, curZ) => {
+          let nextVillaIdx = currentVillaIdx;
+          if (Math.random() < 0.75) {
+            const candidates = [0, 1, 2, 3, 4].filter(v => v !== currentVillaIdx);
+            nextVillaIdx = candidates[Math.floor(Math.random() * candidates.length)];
+          }
+          const pts = buildRouteBetweenVillas(currentVillaIdx, nextVillaIdx, curX, curZ);
+          return { pts, nextVillaIdx };
+        };
+
+        let plan = pickNextVillaDestination(act.villaIdx, act.x, act.z);
+        const phase = idx * 1.37;
+
+        roamingActors.push({
+          actor: act,
+          x: act.x,
+          z: act.z,
+          currentVillaIdx: act.villaIdx,
+          targetVillaIdx: plan.nextVillaIdx,
+          waypoints: plan.pts,
+          wpIndex: 0,
+          heading: new THREE.Vector3(0, 0, 1),
+          phase,
+          update(delta, elapsed) {
+            if (this.wpIndex >= this.waypoints.length) {
+              this.currentVillaIdx = this.targetVillaIdx;
+              const nextPlan = pickNextVillaDestination(this.currentVillaIdx, this.x, this.z);
+              this.waypoints = nextPlan.pts;
+              this.targetVillaIdx = nextPlan.nextVillaIdx;
+              this.wpIndex = 0;
+            }
+
+            const target = this.waypoints[this.wpIndex];
+            let dx = target.x - this.x;
+            let dz = target.z - this.z;
+            const dist = Math.hypot(dx, dz);
+
+            if (dist < 0.35) {
+              this.wpIndex++;
+              return;
+            }
+
+            dx /= dist;
+            dz /= dist;
+
+            this.heading.x = THREE.MathUtils.lerp(this.heading.x, dx, Math.min(1, delta * 7.5));
+            this.heading.z = THREE.MathUtils.lerp(this.heading.z, dz, Math.min(1, delta * 7.5));
+            const hLen = Math.hypot(this.heading.x, this.heading.z) || 1;
+            const dirX = this.heading.x / hLen;
+            const dirZ = this.heading.z / hLen;
+
+            const step = Math.min(dist, this.actor.speed * delta);
+            let nextX = this.x + dirX * step;
+            let nextZ = this.z + dirZ * step;
+
+            const proj = getBridgeProjection(nextX, nextZ);
+            if (proj) {
+              nextX -= proj.localPerp * (-proj.br.dirZ) * 0.65;
+              nextZ -= proj.localPerp * proj.br.dirX * 0.65;
+            }
+
+            if (!isClearOfFireAndObstacles(nextX, nextZ, 0.35)) {
+              const perpX = -dirZ;
+              const perpZ = dirX;
+              const altX = this.x + (dirX * 0.6 + perpX * 0.8) * step;
+              const altZ = this.z + (dirZ * 0.6 + perpZ * 0.8) * step;
+              if (isClearOfFireAndObstacles(altX, altZ, 0.35)) {
+                nextX = altX;
+                nextZ = altZ;
+              }
+            }
+
+            this.x = nextX;
+            this.z = nextZ;
+
+            const surfaceY = getSurfaceHeightAt(this.x, this.z);
+            let verticalBob = 0;
+
+            if (this.actor.type === 'bear') {
+              const walkCycle = elapsed * 4.5 + this.phase;
+              verticalBob = Math.abs(Math.sin(walkCycle)) * 0.035;
+              this.actor.bodyPivot.rotation.z = Math.sin(walkCycle) * 0.075;
+              this.actor.bodyPivot.rotation.x = Math.cos(walkCycle * 2) * 0.025;
+              this.actor.headPivot.rotation.y = Math.sin(elapsed * 1.8 + this.phase) * 0.16;
+              this.actor.headPivot.rotation.x = Math.cos(walkCycle) * 0.05;
+
+              for (const lg of this.actor.legs) {
+                lg.piv.rotation.x = Math.sin(walkCycle + lg.phase) * 0.45;
+              }
+            } else if (this.actor.type === 'penguin') {
+              verticalBob = Math.abs(Math.sin(elapsed * 5.6 + this.phase)) * 0.045;
+              this.actor.mesh.rotation.z = Math.sin(elapsed * 5.6 + this.phase) * 0.18;
+            } else if (this.actor.type === 'bunny') {
+              verticalBob = Math.abs(Math.sin(elapsed * 7.0 + this.phase)) * 0.13;
+            } else if (this.actor.type === 'elf') {
+              verticalBob = Math.abs(Math.sin(elapsed * 3.4 + this.phase)) * 0.04;
+              this.actor.mesh.rotation.z = Math.sin(elapsed * 3.4 + this.phase) * 0.045;
+            }
+
+            this.actor.mesh.position.set(this.x, surfaceY + verticalBob, this.z);
+            this.actor.mesh.lookAt(this.x + dirX, surfaceY + verticalBob, this.z + dirZ);
+          }
+        });
+      });
+    }
+
+    /* ==========================================================================
+       7. SISTEMA DE PARTÍCULAS OPTIMIZADO (FUEGO Y NIEVE CON SHADERS)
+       ========================================================================== */
+    function initParticleSystems(emitters) {
+      const fireTexture = createSoftCircleTexture('rgba(255,250,210,1)', 'rgba(255,110,20,0.6)');
+      const fireCount = 180;
+      const fireGeo = new THREE.BufferGeometry();
+
+      const positions = new Float32Array(fireCount * 3);
+      const sizes = new Float32Array(fireCount);
+      const alphas = new Float32Array(fireCount);
+      const colors = new Float32Array(fireCount * 3);
+
+      const fireData = [];
+      const allSources = [
+        ...emitters.firePits.map(p => ({ pos: p, spread: 0.26, speedY: 1.3, size: 0.95, isSmoke: false })),
+        ...emitters.chimneyPoints.map(p => ({ pos: p, spread: 0.13, speedY: 0.95, size: 0.75, isSmoke: true }))
+      ];
+
+      for (let i = 0; i < fireCount; i++) {
+        const src = allSources[i % allSources.length];
+        const life = Math.random();
+        fireData.push({
+          src,
+          life,
+          maxLife: 0.8 + Math.random() * 0.8,
+          vx: (Math.random() - 0.5) * 0.25,
+          vz: (Math.random() - 0.5) * 0.25,
+          vy: src.speedY * (0.7 + Math.random() * 0.6)
+        });
+
+        positions[i * 3] = src.pos.x;
+        positions[i * 3 + 1] = src.pos.y + life * 1.3;
+        positions[i * 3 + 2] = src.pos.z;
+        sizes[i] = src.size;
+        alphas[i] = 1.0 - life;
+      }
+
+      fireGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      fireGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+      fireGeo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
+      fireGeo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+
+      const fireMat = new THREE.ShaderMaterial({
+        uniforms: { uTexture: { value: fireTexture } },
+        vertexShader: particleVertexShader,
+        fragmentShader: particleFragmentShader,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+
+      const firePoints = new THREE.Points(fireGeo, fireMat);
+      firePoints.frustumCulled = false;
+      scene.add(firePoints);
+
+      fireParticleSystem = {
+        geo: fireGeo,
+        data: fireData,
+        count: fireCount,
+        update(delta) {
+          const posAttr = this.geo.attributes.position;
+          const alphaAttr = this.geo.attributes.aAlpha;
+          const colorAttr = this.geo.attributes.aColor;
+          const sizeAttr = this.geo.attributes.aSize;
+
+          for (let i = 0; i < this.count; i++) {
+            const p = this.data[i];
+            p.life += delta / p.maxLife;
+
+            if (p.life >= 1.0) {
+              p.life = 0;
+              posAttr.setXYZ(
+                i,
+                p.src.pos.x + (Math.random() - 0.5) * p.src.spread,
+                p.src.pos.y,
+                p.src.pos.z + (Math.random() - 0.5) * p.src.spread
+              );
+            } else {
+              const nx = posAttr.getX(i) + (p.vx + Math.sin(p.life * 8 + i) * 0.12) * delta;
+              const ny = posAttr.getY(i) + p.vy * delta;
+              const nz = posAttr.getZ(i) + (p.vz + Math.cos(p.life * 8 + i) * 0.12) * delta;
+              posAttr.setXYZ(i, nx, ny, nz);
+            }
+
+            const t = p.life;
+            alphaAttr.setX(i, Math.sin(t * Math.PI) * (p.src.isSmoke ? 0.55 : 0.95));
+            sizeAttr.setX(i, p.src.size * (p.src.isSmoke ? (0.6 + t * 1.1) : (1.2 - t * 0.8)));
+
+            if (p.src.isSmoke) {
+              colorAttr.setXYZ(i, 1.0, 0.72 - t * 0.25, 0.45);
+            } else {
+              colorAttr.setXYZ(i, 1.0, 0.92 - t * 0.65, 0.35 - t * 0.35);
+            }
+          }
+
+          posAttr.needsUpdate = true;
+          alphaAttr.needsUpdate = true;
+          colorAttr.needsUpdate = true;
+          sizeAttr.needsUpdate = true;
+        }
+      };
+
+      const snowTexture = createSoftCircleTexture('rgba(255,255,255,1)', 'rgba(220,240,255,0.5)');
+      const snowCount = 850;
+      const snowGeo = new THREE.BufferGeometry();
+
+      const sPositions = new Float32Array(snowCount * 3);
+      const sSizes = new Float32Array(snowCount);
+      const sAlphas = new Float32Array(snowCount);
+      const sColors = new Float32Array(snowCount * 3);
+      const snowVelocities = [];
+
+      for (let i = 0; i < snowCount; i++) {
+        sPositions[i * 3] = (Math.random() - 0.5) * 46;
+        sPositions[i * 3 + 1] = Math.random() * 20;
+        sPositions[i * 3 + 2] = (Math.random() - 0.5) * 42 - 3;
+
+        sSizes[i] = 0.22 + Math.random() * 0.32;
+        sAlphas[i] = 0.55 + Math.random() * 0.45;
+        sColors[i * 3] = 0.94;
+        sColors[i * 3 + 1] = 0.97;
+        sColors[i * 3 + 2] = 1.0;
+
+        snowVelocities.push({
+          fallSpeed: 0.9 + Math.random() * 1.1,
+          driftPhase: Math.random() * Math.PI * 2,
+          driftAmp: 0.25 + Math.random() * 0.35
+        });
+      }
+
+      snowGeo.setAttribute('position', new THREE.BufferAttribute(sPositions, 3));
+      snowGeo.setAttribute('aSize', new THREE.BufferAttribute(sSizes, 1));
+      snowGeo.setAttribute('aAlpha', new THREE.BufferAttribute(sAlphas, 1));
+      snowGeo.setAttribute('aColor', new THREE.BufferAttribute(sColors, 3));
+
+      const snowMat = new THREE.ShaderMaterial({
+        uniforms: { uTexture: { value: snowTexture } },
+        vertexShader: particleVertexShader,
+        fragmentShader: particleFragmentShader,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+
+      const snowPoints = new THREE.Points(snowGeo, snowMat);
+      snowPoints.frustumCulled = false;
+      scene.add(snowPoints);
+
+      snowParticleSystem = {
+        geo: snowGeo,
+        vels: snowVelocities,
+        count: snowCount,
+        update(delta, elapsed) {
+          const posAttr = this.geo.attributes.position;
+          for (let i = 0; i < this.count; i++) {
+            const v = this.vels[i];
+            let x = posAttr.getX(i) + Math.sin(elapsed * 0.9 + v.driftPhase) * v.driftAmp * delta;
+            let y = posAttr.getY(i) - v.fallSpeed * delta;
+            let z = posAttr.getZ(i) + Math.cos(elapsed * 0.7 + v.driftPhase) * v.driftAmp * delta;
+
+            if (y < -0.5) {
+              y = 19.5;
+              x = (Math.random() - 0.5) * 46;
+              z = (Math.random() - 0.5) * 42 - 3;
+            }
+            posAttr.setXYZ(i, x, y, z);
+          }
+          posAttr.needsUpdate = true;
+        }
+      };
+    }
+
+    /* ==========================================================================
+       8. CARGA ASÍNCRONA DE MODELOS GLB EXTERNOS (OPCIONAL)
+       ========================================================================== */
+    async function loadOptionalGLTFModels() {
+      return Promise.resolve();
+    }
+
+    /* ==========================================================================
+       9. BUCLE DE RENDER Y EVENTOS
+       ========================================================================== */
+    async function requestScreenWakeLock() {
+      try {
+        if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+          if (wakeLockSentinel && !wakeLockSentinel.released) return;
+          wakeLockSentinel = await navigator.wakeLock.request('screen');
+        }
+      } catch (err) {
+        // Respaldo activo mediante micro-actividad de cámara y WebGL
+      }
+    }
+
+    function pulseKeepAlive(delta) {
+      keepAliveTimer += delta;
+      if (keepAliveTimer >= 25) {
+        keepAliveTimer = 0;
+        requestScreenWakeLock();
+        if (camera && controls) {
+          camera.position.x += Math.sin(clock.elapsedTime) * 0.002;
+          controls.update();
+        }
+      }
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const delta = Math.min(clock.getDelta(), 0.1);
+      const elapsed = clock.elapsedTime;
+
+      pulseKeepAlive(delta);
+      controls.update();
+
+      if (trainAnimator) trainAnimator.update(delta);
+      if (santaSleighAnimator) santaSleighAnimator.update(delta, elapsed);
+      if (bannerPlaneAnimator) bannerPlaneAnimator.update(delta, elapsed);
+
+      for (let i = 0; i < bridgeAnimators.length; i++) {
+        bridgeAnimators[i].update(elapsed);
+      }
+
+      for (let i = 0; i < deliveryElves.length; i++) {
+        deliveryElves[i].update(delta, elapsed);
+      }
+
+      for (let i = 0; i < roamingActors.length; i++) {
+        roamingActors[i].update(delta, elapsed);
+      }
+
+      for (let i = 0; i < neonMaterials.length; i++) {
+        neonMaterials[i].uniforms.time.value = elapsed;
+      }
+
+      for (let i = 0; i < mixers.length; i++) {
+        mixers[i].update(delta);
+      }
+
+      if (fireParticleSystem) fireParticleSystem.update(delta);
+      if (snowParticleSystem) snowParticleSystem.update(delta, elapsed);
+
+      effect.render(scene, camera);
+    }
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      effect.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    async function handleDoubleClick() {
+      try {
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen();
+        } else {
+          await document.exitFullscreen();
+        }
+      } catch (err) {
+        // Ignorar si el navegador o iframe bloquea pantalla completa
+      }
+      await requestScreenWakeLock();
+    }
+
+    window.addEventListener('resize', onWindowResize);
+    window.addEventListener('dblclick', handleDoubleClick);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        requestScreenWakeLock();
+      }
+    });
+
+    /* ==========================================================================
+       10. ARRANQUE DE LA APLICACIÓN
+       ========================================================================== */
+    (async function bootstrap() {
+      initScene();
+      const emitters = buildFiveVillasArchipelago();
+      initParticleSystems(emitters);
+      await loadOptionalGLTFModels();
+      await requestScreenWakeLock();
+
+      setTimeout(() => {
+        loaderOverlay.classList.add('hidden');
+      }, 450);
+
+      animate();
+    })();
+  </script>
+</body>
+</html>
