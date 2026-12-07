@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>Archipiélago Navideño de 5 Villas 3D</title>
+  <title>Villa Navideña</title>
   <style>
     /* ==========================================================================
        ESTILOS GENERALES Y CANVAS A PANTALLA COMPLETA
@@ -1105,6 +1105,12 @@
       bannerMesh.position.set(-3.65 - bannerLength * 0.5, -0.05, 0);
       flightGroup.add(bannerMesh);
 
+      const posAttr = bannerGeo.attributes.position;
+      const baseY = new Float32Array(posAttr.count);
+      for (let i = 0; i < posAttr.count; i++) {
+        baseY[i] = posAttr.getY(i);
+      }
+
       parentGroup.add(flightGroup);
 
       bannerPlaneAnimator = {
@@ -1132,12 +1138,13 @@
             const px = pos.getX(i);
             const distFromTail = Math.max(0, (bannerLength * 0.5) - px);
             const amp = Math.min(0.45, distFromTail * 0.032);
-            const waveY = Math.sin(px * 0.75 + elapsed * 7.5) * amp;
+            const waveY = Math.sin(px * 0.75 + elapsed * 7.5) * amp * 0.45;
             const waveZ = Math.cos(px * 0.55 + elapsed * 6.0) * amp * 0.6;
-            pos.setY(i, pos.getY(i) + waveY * 0.12);
+            pos.setY(i, baseY[i] + waveY);
             pos.setZ(i, waveZ);
           }
           pos.needsUpdate = true;
+          bannerGeo.computeVertexNormals();
         }
       };
     }
@@ -2000,3 +2007,4 @@
   </script>
 </body>
 </html>
+```[cite: 1]
