@@ -95,8 +95,8 @@
 
   <div id="loader-overlay">
     <div class="spinner"></div>
-    <div class="loader-title">Construyendo Villa Navideña</div>
-    <div class="loader-sub">Alineando banderola detrás de la avioneta y rutas de las villas...</div>
+    <div class="loader-title">Villa Navideña</div>
+    <div class="loader-sub">Creando la magia de la Navidad</div>
   </div>
 
   <div id="canvas-container"></div>
@@ -1033,7 +1033,7 @@
     }
 
     /* ==========================================================================
-       AVIONETA CON BANDEROLA ALINEADA DETRÁS (COMO EN LA IMAGEN DE REFERENCIA)
+       AVIONETA CON BANDEROLA ALINEADA DETRÁS Y LEGIBLE DESDE AMBOS LADOS
        ========================================================================== */
     function buildAdvertisingAirplane(parentGroup, mats) {
       const flightGroup = new THREE.Group();
@@ -1093,22 +1093,32 @@
       towRope.position.set(-2.45, -0.05, 0);
       flightGroup.add(towRope);
 
+      // Banderola con dos caras independientes para lectura correcta desde cualquier ángulo
       const bannerLength = 13.5;
       const bannerHeight = 1.95;
-      const bannerGeo = new THREE.PlaneGeometry(bannerLength, bannerHeight, 32, 2);
       const bannerTex = createBannerTexture();
       const bannerMat = new THREE.MeshBasicMaterial({
         map: bannerTex,
-        side: THREE.DoubleSide
+        side: THREE.FrontSide
       });
-      const bannerMesh = new THREE.Mesh(bannerGeo, bannerMat);
-      bannerMesh.position.set(-3.65 - bannerLength * 0.5, -0.05, 0);
-      flightGroup.add(bannerMesh);
 
-      const posAttr = bannerGeo.attributes.position;
-      const baseY = new Float32Array(posAttr.count);
-      for (let i = 0; i < posAttr.count; i++) {
-        baseY[i] = posAttr.getY(i);
+      const bannerFrontGeo = new THREE.PlaneGeometry(bannerLength, bannerHeight, 32, 2);
+      const bannerBackGeo = new THREE.PlaneGeometry(bannerLength, bannerHeight, 32, 2);
+      bannerBackGeo.rotateY(Math.PI);
+
+      const bannerFrontMesh = new THREE.Mesh(bannerFrontGeo, bannerMat);
+      const bannerBackMesh = new THREE.Mesh(bannerBackGeo, bannerMat);
+
+      const bannerContainer = new THREE.Group();
+      bannerContainer.position.set(-3.65 - bannerLength * 0.5, -0.05, 0);
+      bannerContainer.add(bannerFrontMesh, bannerBackMesh);
+      flightGroup.add(bannerContainer);
+
+      const frontPosAttr = bannerFrontGeo.attributes.position;
+      const backPosAttr = bannerBackGeo.attributes.position;
+      const baseY = new Float32Array(frontPosAttr.count);
+      for (let i = 0; i < frontPosAttr.count; i++) {
+        baseY[i] = frontPosAttr.getY(i);
       }
 
       parentGroup.add(flightGroup);
@@ -1133,18 +1143,29 @@
           const yaw = Math.atan2(-dz, dx);
           flightGroup.rotation.set(0, yaw, Math.sin(elapsed * 1.4) * 0.04);
 
-          const pos = bannerGeo.attributes.position;
-          for (let i = 0; i < pos.count; i++) {
-            const px = pos.getX(i);
-            const distFromTail = Math.max(0, (bannerLength * 0.5) - px);
-            const amp = Math.min(0.45, distFromTail * 0.032);
-            const waveY = Math.sin(px * 0.75 + elapsed * 7.5) * amp * 0.45;
-            const waveZ = Math.cos(px * 0.55 + elapsed * 6.0) * amp * 0.6;
-            pos.setY(i, baseY[i] + waveY);
-            pos.setZ(i, waveZ);
+          // Sincroniza el ondeo en ambas caras de la tela
+          for (let i = 0; i < frontPosAttr.count; i++) {
+            const pxF = frontPosAttr.getX(i);
+            const distFromTailF = Math.max(0, (bannerLength * 0.5) - pxF);
+            const ampF = Math.min(0.45, distFromTailF * 0.032);
+            const waveYF = Math.sin(pxF * 0.75 + elapsed * 7.5) * ampF * 0.45;
+            const waveZF = Math.cos(pxF * 0.55 + elapsed * 6.0) * ampF * 0.6;
+            frontPosAttr.setY(i, baseY[i] + waveYF);
+            frontPosAttr.setZ(i, waveZF);
+
+            const pxB = backPosAttr.getX(i);
+            const distFromTailB = Math.max(0, (bannerLength * 0.5) - pxB);
+            const ampB = Math.min(0.45, distFromTailB * 0.032);
+            const waveYB = Math.sin(pxB * 0.75 + elapsed * 7.5) * ampB * 0.45;
+            const waveZB = Math.cos(pxB * 0.55 + elapsed * 6.0) * ampB * 0.6;
+            backPosAttr.setY(i, baseY[i] + waveYB);
+            backPosAttr.setZ(i, waveZB);
           }
-          pos.needsUpdate = true;
-          bannerGeo.computeVertexNormals();
+
+          frontPosAttr.needsUpdate = true;
+          backPosAttr.needsUpdate = true;
+          bannerFrontGeo.computeVertexNormals();
+          bannerBackGeo.computeVertexNormals();
         }
       };
     }
